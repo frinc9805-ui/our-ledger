@@ -73,7 +73,7 @@
           </div>
         </div>
 
-        <!-- Right Controls: Copy Invite Link, Nickname, Room Connect, CSV -->
+        <!-- Right Controls: Lock, Copy Invite Link, Nickname, Room Connect, CSV -->
         <div class="flex flex-wrap items-center gap-2">
           <button id="btn-lock-toggle" onclick="openLockModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition" title="커플 비밀번호 잠금 및 설정">
             <i data-lucide="lock" class="w-4 h-4 text-amber-600"></i>
@@ -213,7 +213,7 @@
       <div class="bg-white p-5 rounded-2xl border border-stone-200/80 shadow-sm">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
           <div class="flex items-center gap-2">
-            <h3 class="text-sm font-bold text-slate-900">각자 & 공동 수입·지출 현황</h3>
+            <h3 class="text-sm font-bold text-slate-900">각자 &amp; 공동 수입·지출 현황</h3>
             <span class="text-xs text-slate-400">| 월별 각자 부담 및 공동 관리 금액</span>
           </div>
           <button onclick="openNicknameModal()" class="text-xs font-medium text-rose-600 hover:text-rose-700 underline">
@@ -1514,12 +1514,800 @@
     let unsubscribeTaxSnapshot = null;
     let weddingSaveTimer = null;
     let taxSaveTimer = null;
+    let categoryChartInstance = null;
+    let annualChartInstance = null;
+
+    // Wedding Budget Major Categories & Default Builders
+    const WEDDING_MAJOR_CATEGORIES = [
+      '양가인사',
+      '본식',
+      '스드메',
+      '예물·예단',
+      '혼주',
+      '신혼여행',
+      '신혼집'
+    ];
+
+    function buildInitialWeddingItems() {
+      const blueprint = [
+        ['양가인사', '상견례', '상견례 식사 및 선물'],
+        ['양가인사', '인사', '양가 부모님 인사 선물'],
+        ['본식', '웨딩홀', '예식장 대관료 및 식대'],
+        ['본식', '진행', '본식 사회·주례·축가·연주'],
+        ['본식', '촬영', '본식 스냅 및 원판·DVD'],
+        ['본식', '인쇄', '청첩장·식권·모바일청첩장'],
+        ['본식', '기타', '부케·폐백·답례품'],
+        ['스드메', '스튜디오', '리허설 스튜디오 촬영'],
+        ['스드메', '드레스', '본식·촬영 드레스 및 헬퍼비'],
+        ['스드메', '메이크업', '신랑·신부 헤어 및 메이크업'],
+        ['예물·예단', '예물', '커플링·시계·목걸이 세트'],
+        ['예물·예단', '예단', '현금예단 및 예단비·선물'],
+        ['혼주', '의상', '양가 혼주 한복·정장 대여/맞춤'],
+        ['혼주', '미용', '혼주 헤어 및 메이크업'],
+        ['신혼여행', '항공·숙박', '신혼여행 항공권 및 리조트/호텔'],
+        ['신혼여행', '현지·쇼핑', '현지 투어·식비·면세점·선물'],
+        ['신혼집', '부동산', '전세/매매 보증금 및 중개비'],
+        ['신혼집', '가전·가구', '냉장고·세탁기·TV·침대·소파'],
+        ['신혼집', '인테리어', '도배·조명·커튼·생활용품']
+      ];
+
+      return blueprint.map(([major, sub, name], idx) => ({
+        id: `w_init_${idx + 1}`,
+        major,
+        sub,
+        name,
+        deposit: 0,
+        balance: 0,
+        total: 0,
+        manualTotal: false,
+        vendor: '',
+        contractDate: '',
+        payer: 'joint',
+        method: 'card',
+        note: ''
+      }));
+    }
+
+    function buildDefaultTaxState() {
+      return {
+        salaryMe: 55000000,
+        routineMe: 12000000,
+        salaryGf: 48000000,
+        routineGf: 10000000,
+        manualRateMe: null,
+        manualRateGf: null,
+        items: [
+          { id: 'hall', label: '예식장 (대관·식대 등)', amount: 0, eligible: true, note: '현금영수증·카드 공제대상 (공제대상 여부 조정 가능)' },
+          { id: 'sdm', label: '스드메 (스튜디오·드레스·메이크업)', amount: 0, eligible: true, note: '현금영수증·카드 공제대상' },
+          { id: 'jewelry', label: '예물·예단 (귀금속·예단 등)', amount: 0, eligible: true, note: '결제수단별 공제율 적용 (일부 품목 확인 필요)' },
+          { id: 'appliances', label: '신혼 가전·가구 구매비', amount: 0, eligible: true, note: '카드·현금영수증 공제대상' },
+          { id: 'honeymoon', label: '해외 신혼여행 (항공·숙박·현지)', amount: 0, eligible: false, note: '해외결제·면세점 등 공제 제외(N) 기본 설정' },
+          { id: 'housing', label: '신혼집 보증금·부동산 비용', amount: 0, eligible: false, note: '부동산 계약금·보증금 등 공제 제외(N) 기본 설정' },
+          { id: 'etc', label: '기타 결혼 준비 비용', amount: 0, eligible: true, note: '청첩장·혼주 의상·기타 대상 지출' }
+        ]
+      };
+    }
+
+    const nowDate = new Date();
+    const state = {
+      activeMainTab: 'ledger',
+      viewMode: 'monthly',
+      year: nowDate.getFullYear(),
+      month: nowDate.getMonth() + 1,
+      txType: 'expense',
+      formMember: 'me',
+      pendingDeleteId: null,
+      nicknames: {
+        me: '나',
+        gf: '여자친구',
+        joint: '공동'
+      },
+      transactions: [],
+      wedding: {
+        weddingDate: '',
+        targetBudget: 0,
+        filterMajor: '전체',
+        items: buildInitialWeddingItems()
+      },
+      tax: buildDefaultTaxState()
+    };
 
     // Security & Lock State
     let securityState = {
       passwordHash: null,
       isUnlocked: false,
       isGuestBlankMode: false
+    };
+
+    function normalizeMemberKey(member) {
+      if (member === 'gf' || member === '여자친구') return 'gf';
+      if (member === 'joint' || member === '공동') return 'joint';
+      return 'me';
+    }
+
+    async function hashPasswordSHA256(plainText) {
+      const encoder = new TextEncoder();
+      const data = encoder.encode(String(plainText || ''));
+      if (window.crypto && window.crypto.subtle) {
+        const hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
+        const hashArray = Array.from(new Uint8Array(hashBuffer));
+        return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+      }
+      let h = 2166136261;
+      for (let i = 0; i < data.length; i++) {
+        h ^= data[i];
+        h = Math.imul(h, 16777619);
+      }
+      return 'fnv1a_' + (h >>> 0).toString(16);
+    }
+
+    function stopAllRealtimeListeners() {
+      if (typeof unsubscribeTxSnapshot === 'function') {
+        try { unsubscribeTxSnapshot(); } catch (e) {}
+        unsubscribeTxSnapshot = null;
+      }
+      if (typeof unsubscribeMetaSnapshot === 'function') {
+        try { unsubscribeMetaSnapshot(); } catch (e) {}
+        unsubscribeMetaSnapshot = null;
+      }
+      if (typeof unsubscribeWeddingSnapshot === 'function') {
+        try { unsubscribeWeddingSnapshot(); } catch (e) {}
+        unsubscribeWeddingSnapshot = null;
+      }
+      if (typeof unsubscribeTaxSnapshot === 'function') {
+        try { unsubscribeTaxSnapshot(); } catch (e) {}
+        unsubscribeTaxSnapshot = null;
+      }
+    }
+
+    function populateCategoryFilter() {
+      const catFilter = document.getElementById('filter-category');
+      if (!catFilter) return;
+      const prev = catFilter.value || 'all';
+      const allNames = [
+        ...new Set([
+          ...CATEGORIES.expense.map(c => c.name),
+          ...CATEGORIES.income.map(c => c.name)
+        ])
+      ];
+      catFilter.innerHTML = `<option value="all">전체 카테고리</option>` +
+        allNames.map(name => `<option value="${escapeHTML(name)}">${escapeHTML(name)}</option>`).join('');
+      catFilter.value = [...catFilter.options].some(o => o.value === prev) ? prev : 'all';
+    }
+
+    function getFilteredMonthlyTransactions() {
+      const prefix = `${state.year}-${String(state.month).padStart(2, '0')}-`;
+      const typeFilter = document.getElementById('filter-type')?.value || 'all';
+      const memberFilter = document.getElementById('filter-member')?.value || 'all';
+      const categoryFilter = document.getElementById('filter-category')?.value || 'all';
+
+      return state.transactions.filter(tx => {
+        if (!tx.date || !tx.date.startsWith(prefix)) return false;
+        if (typeFilter !== 'all' && tx.type !== typeFilter) return false;
+        if (memberFilter !== 'all' && normalizeMemberKey(tx.member) !== memberFilter) return false;
+        if (categoryFilter !== 'all' && tx.category !== categoryFilter) return false;
+        return true;
+      });
+    }
+
+    function getFilteredAnnualTransactions() {
+      const prefix = `${state.year}-`;
+      return state.transactions.filter(tx => tx.date && tx.date.startsWith(prefix));
+    }
+
+    function renderAll() {
+      populateCategoryFilter();
+      if (state.viewMode === 'monthly') {
+        renderMonthlyView();
+      } else {
+        renderAnnualView();
+      }
+      lucide.createIcons();
+    }
+
+    function renderMonthlyView() {
+      const monthPrefix = `${state.year}-${String(state.month).padStart(2, '0')}-`;
+      const allMonthTx = state.transactions.filter(tx => tx.date && tx.date.startsWith(monthPrefix));
+
+      let totalIncome = 0;
+      let totalExpense = 0;
+      let incomeCount = 0;
+      let expenseCount = 0;
+
+      const memberStats = {
+        me: { inc: 0, exp: 0 },
+        gf: { inc: 0, exp: 0 },
+        joint: { inc: 0, exp: 0 }
+      };
+
+      const categoryExpenseMap = {};
+
+      allMonthTx.forEach(tx => {
+        const amt = Number(tx.amount) || 0;
+        const mKey = normalizeMemberKey(tx.member);
+        if (tx.type === 'income') {
+          totalIncome += amt;
+          incomeCount++;
+          memberStats[mKey].inc += amt;
+        } else {
+          totalExpense += amt;
+          expenseCount++;
+          memberStats[mKey].exp += amt;
+          const cat = tx.category || '기타 생활비';
+          categoryExpenseMap[cat] = (categoryExpenseMap[cat] || 0) + amt;
+        }
+      });
+
+      const balance = totalIncome - totalExpense;
+      const expenseRate = totalIncome > 0 ? Math.round((totalExpense / totalIncome) * 100) : 0;
+
+      document.getElementById('label-income').textContent = `${state.month}월 둘 합산 수입`;
+      document.getElementById('label-expense').textContent = `${state.month}월 총 생활비·지출`;
+      document.getElementById('label-balance').textContent = `${state.month}월 순수익 / 저축 여력`;
+
+      document.getElementById('kpi-income').textContent = formatKRW(totalIncome);
+      document.getElementById('sub-income').textContent = `등록된 수입 ${incomeCount}건`;
+
+      document.getElementById('kpi-expense').textContent = formatKRW(totalExpense);
+      document.getElementById('sub-expense').textContent = `등록된 지출 ${expenseCount}건`;
+
+      const balEl = document.getElementById('kpi-balance');
+      balEl.textContent = (balance >= 0 ? '' : '-') + formatKRW(Math.abs(balance));
+      balEl.className = `text-2xl sm:text-3xl font-extrabold mt-1.5 tracking-tight ${balance >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
+      document.getElementById('sub-balance').textContent = `수입 대비 지출률 ${expenseRate}%`;
+
+      ['me', 'gf', 'joint'].forEach(k => {
+        const net = memberStats[k].inc - memberStats[k].exp;
+        document.getElementById(`stat-inc-${k}`).textContent = formatKRW(memberStats[k].inc);
+        document.getElementById(`stat-exp-${k}`).textContent = formatKRW(memberStats[k].exp);
+        document.getElementById(`stat-net-${k}`).textContent = `잔액 ${(net >= 0 ? '' : '-') + formatKRW(Math.abs(net))}`;
+      });
+
+      renderCategoryChartAndLegend(categoryExpenseMap, totalExpense);
+
+      const filteredTx = getFilteredMonthlyTransactions();
+      const emptyBox = document.getElementById('empty-state-box');
+      const tableWrapper = document.getElementById('tx-table-wrapper');
+      const tbody = document.getElementById('tx-list-body');
+
+      if (filteredTx.length === 0) {
+        emptyBox.classList.remove('hidden');
+        tableWrapper.classList.add('hidden');
+      } else {
+        emptyBox.classList.add('hidden');
+        tableWrapper.classList.remove('hidden');
+
+        tbody.innerHTML = filteredTx.map(tx => {
+          const isInc = tx.type === 'income';
+          const mKey = normalizeMemberKey(tx.member);
+          const mLabel = getMemberDisplayName(mKey);
+          const badgeStyle = mKey === 'me'
+            ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
+            : mKey === 'gf'
+              ? 'bg-rose-50 text-rose-700 border-rose-200'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-200';
+
+          return `
+            <tr class="hover:bg-stone-50/80 transition">
+              <td class="py-3 px-4 whitespace-nowrap text-xs font-medium text-slate-500">${escapeHTML(tx.date)}</td>
+              <td class="py-3 px-4 whitespace-nowrap">
+                <span class="inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${badgeStyle}">${escapeHTML(mLabel)}</span>
+              </td>
+              <td class="py-3 px-4 whitespace-nowrap text-xs font-semibold text-slate-700">${escapeHTML(tx.category || '')}</td>
+              <td class="py-3 px-4 text-slate-800 font-medium">${escapeHTML(tx.description || '')}</td>
+              <td class="py-3 px-4 whitespace-nowrap text-right font-extrabold ${isInc ? 'text-indigo-600' : 'text-rose-600'}">
+                ${isInc ? '+' : '-'}${formatKRW(tx.amount)}
+              </td>
+              <td class="py-3 px-4 whitespace-nowrap text-center">
+                <div class="inline-flex items-center gap-1">
+                  <button onclick="editTransaction('${tx.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition" title="수정">
+                    <i data-lucide="pencil" class="w-4 h-4"></i>
+                  </button>
+                  <button onclick="promptDeleteTransaction('${tx.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="삭제">
+                    <i data-lucide="trash-2" class="w-4 h-4"></i>
+                  </button>
+                </div>
+              </td>
+            </tr>
+          `;
+        }).join('');
+      }
+    }
+
+    function renderCategoryChartAndLegend(categoryExpenseMap, totalExpense) {
+      document.getElementById('chart-total-badge').textContent = `총 ${formatKRW(totalExpense)}`;
+      const canvas = document.getElementById('categoryChart');
+      const emptyMsg = document.getElementById('empty-chart-msg');
+      const legendList = document.getElementById('category-legend-list');
+
+      const sorted = Object.entries(categoryExpenseMap).sort((a, b) => b[1] - a[1]);
+
+      if (categoryChartInstance) {
+        categoryChartInstance.destroy();
+        categoryChartInstance = null;
+      }
+
+      if (sorted.length === 0 || totalExpense === 0) {
+        canvas.classList.add('hidden');
+        emptyMsg.classList.remove('hidden');
+        legendList.innerHTML = `<p class="text-xs text-slate-400 text-center py-6">지출 내역을 입력하면 카테고리별 비중이 표시됩니다.</p>`;
+        return;
+      }
+
+      canvas.classList.remove('hidden');
+      emptyMsg.classList.add('hidden');
+
+      const colorMap = {};
+      CATEGORIES.expense.forEach(c => { colorMap[c.name] = c.color; });
+      const fallbackColors = ['#f43f5e', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
+
+      const labels = sorted.map(([cat]) => cat);
+      const values = sorted.map(([, val]) => val);
+      const colors = sorted.map(([cat], idx) => colorMap[cat] || fallbackColors[idx % fallbackColors.length]);
+
+      categoryChartInstance = new Chart(canvas.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels,
+          datasets: [{
+            data: values,
+            backgroundColor: colors,
+            borderWidth: 2,
+            borderColor: '#ffffff'
+          }]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          cutout: '62%',
+          plugins: {
+            legend: { display: false }
+          }
+        }
+      });
+
+      legendList.innerHTML = sorted.map(([cat, val], idx) => {
+        const pct = Math.round((val / totalExpense) * 100);
+        const col = colors[idx];
+        return `
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-xs">
+              <span class="font-bold text-slate-700 flex items-center gap-1.5">
+                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color:${col}"></span>
+                ${escapeHTML(cat)}
+              </span>
+              <span class="font-semibold text-slate-600">${formatKRW(val)} <strong class="text-slate-900">(${pct}%)</strong></span>
+            </div>
+            <div class="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
+              <div class="h-full rounded-full" style="width:${Math.min(pct, 100)}%; background-color:${col}"></div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderAnnualView() {
+      document.getElementById('annual-chart-title').textContent = `${state.year}년 월별 커플 수입 vs 지출 추이`;
+      const yearTx = getFilteredAnnualTransactions();
+
+      const monthlyInc = Array(12).fill(0);
+      const monthlyExp = Array(12).fill(0);
+
+      yearTx.forEach(tx => {
+        if (!tx.date) return;
+        const parts = tx.date.split('-');
+        const mIdx = parseInt(parts[1], 10) - 1;
+        if (mIdx >= 0 && mIdx < 12) {
+          const amt = Number(tx.amount) || 0;
+          if (tx.type === 'income') monthlyInc[mIdx] += amt;
+          else monthlyExp[mIdx] += amt;
+        }
+      });
+
+      const totalYearInc = monthlyInc.reduce((a, b) => a + b, 0);
+      const totalYearExp = monthlyExp.reduce((a, b) => a + b, 0);
+      const totalYearBal = totalYearInc - totalYearExp;
+      const yearRate = totalYearInc > 0 ? Math.round((totalYearExp / totalYearInc) * 100) : 0;
+
+      document.getElementById('label-income').textContent = `${state.year}년 연간 합산 수입`;
+      document.getElementById('label-expense').textContent = `${state.year}년 연간 총 지출`;
+      document.getElementById('label-balance').textContent = `${state.year}년 연간 순저축 여력`;
+
+      document.getElementById('kpi-income').textContent = formatKRW(totalYearInc);
+      document.getElementById('sub-income').textContent = `연간 수입 ${yearTx.filter(t => t.type === 'income').length}건`;
+
+      document.getElementById('kpi-expense').textContent = formatKRW(totalYearExp);
+      document.getElementById('sub-expense').textContent = `연간 지출 ${yearTx.filter(t => t.type === 'expense').length}건`;
+
+      const balEl = document.getElementById('kpi-balance');
+      balEl.textContent = (totalYearBal >= 0 ? '' : '-') + formatKRW(Math.abs(totalYearBal));
+      balEl.className = `text-2xl sm:text-3xl font-extrabold mt-1.5 tracking-tight ${totalYearBal >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
+      document.getElementById('sub-balance').textContent = `연간 지출률 ${yearRate}%`;
+
+      const canvas = document.getElementById('annualChart');
+      if (annualChartInstance) {
+        annualChartInstance.destroy();
+        annualChartInstance = null;
+      }
+
+      annualChartInstance = new Chart(canvas.getContext('2d'), {
+        type: 'bar',
+        data: {
+          labels: ['1월', '2월', '3월', '4월', '5월', '6월', '7월', '8월', '9월', '10월', '11월', '12월'],
+          datasets: [
+            {
+              label: '월간 수입',
+              data: monthlyInc,
+              backgroundColor: '#6366f1',
+              borderRadius: 6
+            },
+            {
+              label: '월간 지출',
+              data: monthlyExp,
+              backgroundColor: '#f43f5e',
+              borderRadius: 6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          scales: {
+            y: {
+              beginAtZero: true,
+              ticks: {
+                callback: (v) => `${Math.round(v / 10000).toLocaleString()}만`
+              }
+            }
+          }
+        }
+      });
+
+      const tbody = document.getElementById('annual-table-body');
+      tbody.innerHTML = Array.from({ length: 12 }, (_, idx) => {
+        const mNum = idx + 1;
+        const inc = monthlyInc[idx];
+        const exp = monthlyExp[idx];
+        const net = inc - exp;
+        const rate = inc > 0 ? `${Math.round((exp / inc) * 100)}%` : '-';
+        return `
+          <tr onclick="jumpToMonth(${mNum})" class="hover:bg-rose-50/40 cursor-pointer transition">
+            <td class="py-3 px-4 font-bold text-slate-800">${mNum}월</td>
+            <td class="py-3 px-4 text-right font-semibold text-indigo-600">${formatKRW(inc)}</td>
+            <td class="py-3 px-4 text-right font-semibold text-rose-600">${formatKRW(exp)}</td>
+            <td class="py-3 px-4 text-right font-extrabold ${net >= 0 ? 'text-emerald-600' : 'text-rose-600'}">${(net >= 0 ? '' : '-') + formatKRW(Math.abs(net))}</td>
+            <td class="py-3 px-4 text-right text-xs font-semibold text-slate-500">${rate}</td>
+          </tr>
+        `;
+      }).join('');
+
+      document.getElementById('annual-table-foot').innerHTML = `
+        <tr>
+          <td class="py-3 px-4">합계</td>
+          <td class="py-3 px-4 text-right text-indigo-700">${formatKRW(totalYearInc)}</td>
+          <td class="py-3 px-4 text-right text-rose-700">${formatKRW(totalYearExp)}</td>
+          <td class="py-3 px-4 text-right ${totalYearBal >= 0 ? 'text-emerald-700' : 'text-rose-700'}">${(totalYearBal >= 0 ? '' : '-') + formatKRW(Math.abs(totalYearBal))}</td>
+          <td class="py-3 px-4 text-right text-xs text-slate-600">${yearRate}%</td>
+        </tr>
+      `;
+    }
+
+    window.jumpToMonth = function(mNum) {
+      state.month = mNum;
+      document.getElementById('select-month').value = mNum;
+      switchView('monthly');
+    };
+
+    function copyTextSafely(text) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function openPasswordGateModal(mode, allowClose = false) {
+      const modal = document.getElementById('password-gate-modal');
+      const setupForm = document.getElementById('form-password-setup');
+      const unlockForm = document.getElementById('form-password-unlock');
+      const managePanel = document.getElementById('panel-password-manage');
+      const closeBtn = document.getElementById('btn-close-gate-x');
+      const errMsg = document.getElementById('unlock-error-msg');
+
+      setupForm.classList.add('hidden');
+      unlockForm.classList.add('hidden');
+      managePanel.classList.add('hidden');
+      if (errMsg) errMsg.classList.add('hidden');
+
+      if (mode === 'setup') {
+        setupForm.classList.remove('hidden');
+        document.getElementById('gate-modal-title').textContent = '커플 비밀번호 처음 설정';
+        document.getElementById('gate-modal-subtitle').textContent = '두 분만 아는 비밀번호를 설정해 데이터를 보호하세요.';
+      } else if (mode === 'unlock') {
+        unlockForm.classList.remove('hidden');
+        document.getElementById('gate-modal-title').textContent = '커플 비밀번호 잠금 해제';
+        document.getElementById('gate-modal-subtitle').textContent = '비밀번호를 입력하면 저장된 커플 데이터가 열립니다.';
+        const inp = document.getElementById('unlock-pw-input');
+        if (inp) {
+          inp.value = '';
+          setTimeout(() => inp.focus(), 50);
+        }
+      } else if (mode === 'manage') {
+        managePanel.classList.remove('hidden');
+        document.getElementById('gate-modal-title').textContent = '커플 비밀번호 관리';
+        document.getElementById('gate-modal-subtitle').textContent = '화면을 잠그거나 새 비밀번호로 변경할 수 있습니다.';
+      }
+
+      if (closeBtn) {
+        if (allowClose) closeBtn.classList.remove('hidden');
+        else closeBtn.classList.add('hidden');
+      }
+
+      modal.classList.remove('hidden');
+      lucide.createIcons();
+    }
+
+    window.closePasswordGateModal = function() {
+      document.getElementById('password-gate-modal').classList.add('hidden');
+    };
+
+    window.openLockModal = function() {
+      if (securityState.isUnlocked) {
+        openPasswordGateModal('manage', true);
+      } else if (securityState.passwordHash) {
+        openPasswordGateModal('unlock', true);
+      } else {
+        openPasswordGateModal('setup', true);
+      }
+    };
+
+    window.handlePasswordSetup = async function(e) {
+      e.preventDefault();
+      const pw1 = document.getElementById('setup-pw-input').value;
+      const pw2 = document.getElementById('setup-pw-confirm').value;
+      if (pw1 !== pw2) {
+        showToast("비밀번호 확인이 일치하지 않습니다.");
+        return;
+      }
+      const hash = await hashPasswordSHA256(pw1);
+      securityState.passwordHash = hash;
+      securityState.isUnlocked = true;
+      securityState.isGuestBlankMode = false;
+
+      try {
+        localStorage.setItem(getLocalSecurityKey(), hash);
+        if (db && currentUser && !firestorePermissionDenied) {
+          const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const secDoc = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
+          await setDoc(secDoc, { passwordHash: hash, updatedAt: Date.now() }, { merge: true });
+        }
+      } catch (err) {
+        handleFirestoreFallbackNotice(err);
+      }
+
+      document.getElementById('setup-pw-input').value = '';
+      document.getElementById('setup-pw-confirm').value = '';
+      closePasswordGateModal();
+      updateLockHeaderUI();
+      subscribeToCoupleRoom();
+      showToast("커플 비밀번호가 설정되었습니다!");
+    };
+
+    window.handlePasswordUnlock = async function(e) {
+      e.preventDefault();
+      const pw = document.getElementById('unlock-pw-input').value;
+      const hash = await hashPasswordSHA256(pw);
+      const errMsg = document.getElementById('unlock-error-msg');
+
+      if (hash !== securityState.passwordHash) {
+        if (errMsg) errMsg.classList.remove('hidden');
+        return;
+      }
+
+      if (errMsg) errMsg.classList.add('hidden');
+      document.getElementById('unlock-pw-input').value = '';
+      securityState.isUnlocked = true;
+      securityState.isGuestBlankMode = false;
+      closePasswordGateModal();
+      updateLockHeaderUI();
+      subscribeToCoupleRoom();
+      showToast("잠금이 해제되었습니다!");
+    };
+
+    window.handlePasswordChange = async function(e) {
+      e.preventDefault();
+      const pw1 = document.getElementById('change-pw-new').value;
+      const pw2 = document.getElementById('change-pw-confirm').value;
+      if (pw1 !== pw2) {
+        showToast("새 비밀번호 확인이 일치하지 않습니다.");
+        return;
+      }
+      const hash = await hashPasswordSHA256(pw1);
+      securityState.passwordHash = hash;
+
+      try {
+        localStorage.setItem(getLocalSecurityKey(), hash);
+        if (db && currentUser && !firestorePermissionDenied) {
+          const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const secDoc = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
+          await setDoc(secDoc, { passwordHash: hash, updatedAt: Date.now() }, { merge: true });
+        }
+      } catch (err) {
+        handleFirestoreFallbackNotice(err);
+      }
+
+      document.getElementById('change-pw-new').value = '';
+      document.getElementById('change-pw-confirm').value = '';
+      closePasswordGateModal();
+      showToast("커플 비밀번호가 변경되었습니다.");
+    };
+
+    window.lockAppNow = function() {
+      stopAllRealtimeListeners();
+      securityState.isUnlocked = false;
+      securityState.isGuestBlankMode = false;
+      clearInMemorySensitiveDataToBlank();
+      updateLockHeaderUI();
+      openPasswordGateModal('unlock', false);
+      showToast("화면이 잠겼습니다.");
+    };
+
+    window.enterBlankGuestMode = function() {
+      stopAllRealtimeListeners();
+      securityState.isUnlocked = false;
+      securityState.isGuestBlankMode = true;
+      clearInMemorySensitiveDataToBlank();
+      closePasswordGateModal();
+      updateLockHeaderUI();
+      showToast("빈 양식 화면으로 전환되었습니다.");
+    };
+
+    window.createNewPrivateCoupleRoom = function() {
+      const newCode = 'couple_' + Math.random().toString(36).substring(2, 8);
+      coupleRoomId = newCode;
+      try {
+        window.history.replaceState(null, '', '#' + newCode);
+      } catch (e) {
+        window.location.hash = newCode;
+      }
+      stopAllRealtimeListeners();
+      securityState.passwordHash = null;
+      securityState.isUnlocked = false;
+      securityState.isGuestBlankMode = false;
+      clearInMemorySensitiveDataToBlank();
+      updateRoomIndicators();
+      updateLockHeaderUI();
+      openPasswordGateModal('setup', false);
+      showToast(`새 커플방(${newCode})이 생성되었습니다. 비밀번호를 설정해주세요.`);
+    };
+
+    async function checkRoomSecurityAndGate() {
+      stopAllRealtimeListeners();
+      securityState.isUnlocked = false;
+      securityState.isGuestBlankMode = false;
+      clearInMemorySensitiveDataToBlank();
+
+      const localHash = localStorage.getItem(getLocalSecurityKey());
+
+      try {
+        if (db && currentUser && !firestorePermissionDenied) {
+          const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
+          const snap = await getDoc(secDocRef);
+          const remoteHash = snap.exists() ? snap.data().passwordHash : null;
+          const resolvedHash = remoteHash || localHash || null;
+          securityState.passwordHash = resolvedHash;
+          if (resolvedHash) {
+            localStorage.setItem(getLocalSecurityKey(), resolvedHash);
+            updateLockHeaderUI();
+            openPasswordGateModal('unlock', false);
+          } else {
+            updateLockHeaderUI();
+            openPasswordGateModal('setup', false);
+          }
+          return;
+        }
+      } catch (err) {
+        if (!isPermissionError(err)) {
+          console.error("Security check error:", err);
+        }
+        handleFirestoreFallbackNotice(err);
+      }
+
+      if (localHash) {
+        securityState.passwordHash = localHash;
+        updateLockHeaderUI();
+        openPasswordGateModal('unlock', false);
+      } else {
+        updateLockHeaderUI();
+        openPasswordGateModal('setup', false);
+      }
+    }
+
+    function clearInMemorySensitiveDataToBlank() {
+      state.transactions = [];
+      state.nicknames = { me: '나', gf: '여자친구', joint: '공동' };
+      state.wedding = {
+        weddingDate: '',
+        targetBudget: 0,
+        filterMajor: '전체',
+        items: buildInitialWeddingItems()
+      };
+      state.tax = {
+        salaryMe: 0,
+        routineMe: 0,
+        salaryGf: 0,
+        routineGf: 0,
+        manualRateMe: null,
+        manualRateGf: null,
+        items: buildDefaultTaxState().items.map(it => ({ ...it, amount: 0 }))
+      };
+      applyNicknameLabels();
+      renderAll();
+      renderWeddingBudget();
+      renderTaxCalculatorUI();
+    }
+
+    function updateLockHeaderUI() {
+      const btn = document.getElementById('btn-lock-toggle');
+      const label = document.getElementById('btn-lock-label');
+      if (!btn || !label) return;
+
+      if (securityState.isUnlocked) {
+        btn.className = "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition";
+        btn.innerHTML = `<i data-lucide="unlock" class="w-4 h-4 text-emerald-600"></i><span id="btn-lock-label">잠금 해제됨</span>`;
+      } else {
+        btn.className = "inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition";
+        btn.innerHTML = `<i data-lucide="lock" class="w-4 h-4 text-amber-600"></i><span id="btn-lock-label">${securityState.isGuestBlankMode ? '빈 양식 모드 (잠금)' : '잠금 설정'}</span>`;
+      }
+      lucide.createIcons();
+    }
+
+    window.switchMainTab = function(tabName) {
+      state.activeMainTab = tabName;
+
+      const tabs = ['ledger', 'wedding', 'tax'];
+      tabs.forEach(t => {
+        const navBtn = document.getElementById(`main-tab-${t}`);
+        const panel = document.getElementById(`tab-panel-${t}`);
+        if (navBtn) {
+          if (t === tabName) {
+            navBtn.className = "py-2.5 px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-bold transition flex items-center justify-center gap-1.5 main-nav-active";
+          } else {
+            navBtn.className = "py-2.5 px-2 sm:px-4 rounded-xl text-xs sm:text-sm font-bold text-slate-600 hover:text-slate-900 transition flex items-center justify-center gap-1.5";
+          }
+        }
+        if (panel) {
+          if (t === tabName) panel.classList.remove('hidden');
+          else panel.classList.add('hidden');
+        }
+      });
+
+      if (tabName === 'ledger') {
+        renderAll();
+      } else if (tabName === 'wedding') {
+        renderWeddingBudget();
+      } else if (tabName === 'tax') {
+        renderTaxCalculatorUI();
+      }
+      lucide.createIcons();
+    };
+
+    window.exportCurrentTabCSV = function() {
+      if (state.activeMainTab === 'wedding') {
+        exportWeddingCSV();
+      } else {
+        exportToCSV();
+      }
     };
 
     function getLocalSecurityKey() {
@@ -1543,499 +2331,12 @@
           badgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200";
           badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span>로컬 저장 모드 (Firestore 권한 확인 필요)`;
         }
-        showToast("Firestore 권한이 없어 로컬 저장 모드로 동작합니다. Firebase 콘솔의 규칙/인증 설정을 확인해주세요.");
-      }
-    }
-
-    window.openLockModal = function() {
-      if (securityState.isUnlocked) {
-        openPasswordGateModal('manage');
-      } else if (securityState.passwordHash) {
-        openPasswordGateModal('unlock');
-      } else {
-        openPasswordGateModal('setup');
-      }
-    };
-
-    function openPasswordGateModal(mode) {
-      const modal = document.getElementById('password-gate-modal');
-      const setupForm = document.getElementById('form-password-setup');
-      const unlockForm = document.getElementById('form-password-unlock');
-      const managePanel = document.getElementById('panel-password-manage');
-      const closeX = document.getElementById('btn-close-gate-x');
-      const titleEl = document.getElementById('gate-modal-title');
-      const subEl = document.getElementById('gate-modal-subtitle');
-
-      setupForm.classList.add('hidden');
-      unlockForm.classList.add('hidden');
-      managePanel.classList.add('hidden');
-      closeX.classList.add('hidden');
-      document.getElementById('unlock-error-msg').classList.add('hidden');
-
-      if (mode === 'setup') {
-        titleEl.textContent = "커플 전용 비밀번호 설정";
-        subEl.textContent = "다른 사람이 접속할 때 데이터를 보호하기 위해 비밀번호를 설정하세요.";
-        setupForm.classList.remove('hidden');
-        document.getElementById('setup-pw-input').value = '';
-        document.getElementById('setup-pw-confirm').value = '';
-      } else if (mode === 'unlock') {
-        titleEl.textContent = "우리 둘만의 커플 비밀번호";
-        subEl.textContent = "비밀번호를 입력해야 실제 가계부와 결혼예산 데이터가 열립니다.";
-        unlockForm.classList.remove('hidden');
-        document.getElementById('unlock-pw-input').value = '';
-      } else {
-        titleEl.textContent = "보안 및 비밀번호 관리";
-        subEl.textContent = "현재 잠금이 해제되어 두 사람의 데이터가 실시간 동기화되고 있습니다.";
-        managePanel.classList.remove('hidden');
-        closeX.classList.remove('hidden');
-        document.getElementById('change-pw-new').value = '';
-        document.getElementById('change-pw-confirm').value = '';
-      }
-
-      modal.classList.remove('hidden');
-      lucide.createIcons();
-    }
-
-    window.closePasswordGateModal = function() {
-      document.getElementById('password-gate-modal').classList.add('hidden');
-    };
-
-    window.handlePasswordSetup = async function(e) {
-      e.preventDefault();
-      const pw1 = document.getElementById('setup-pw-input').value.trim();
-      const pw2 = document.getElementById('setup-pw-confirm').value.trim();
-      if (pw1.length < 4) {
-        showToast("비밀번호는 4자리 이상으로 입력해주세요.");
-        return;
-      }
-      if (pw1 !== pw2) {
-        showToast("두 비밀번호가 일치하지 않습니다.");
-        return;
-      }
-
-      const hashed = await hashPasswordSHA256(pw1);
-      securityState.passwordHash = hashed;
-      securityState.isUnlocked = true;
-      securityState.isGuestBlankMode = false;
-
-      if (db && currentUser) {
-        const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
-        await setDoc(secDocRef, { passwordHash: hashed, updatedAt: Date.now() }, { merge: true });
-      }
-
-      closePasswordGateModal();
-      updateLockHeaderUI();
-      subscribeToCoupleRoom();
-      showToast("커플 비밀번호가 설정되었습니다! 이제 두 분만 데이터를 볼 수 있습니다.");
-    };
-
-    window.handlePasswordUnlock = async function(e) {
-      e.preventDefault();
-      const inputPw = document.getElementById('unlock-pw-input').value.trim();
-      const errEl = document.getElementById('unlock-error-msg');
-      const hashed = await hashPasswordSHA256(inputPw);
-
-      if (hashed !== securityState.passwordHash) {
-        errEl.classList.remove('hidden');
-        return;
-      }
-
-      errEl.classList.add('hidden');
-      securityState.isUnlocked = true;
-      securityState.isGuestBlankMode = false;
-      closePasswordGateModal();
-      updateLockHeaderUI();
-      subscribeToCoupleRoom();
-      showToast("잠금이 해제되었습니다. 우리 데이터를 불러옵니다!");
-    };
-
-    window.enterBlankGuestMode = function() {
-      stopAllRealtimeListeners();
-      clearInMemorySensitiveDataToBlank();
-      securityState.isUnlocked = false;
-      securityState.isGuestBlankMode = true;
-      closePasswordGateModal();
-      updateLockHeaderUI();
-      showToast("초기 빈 양식 모드로 열렸습니다. (실제 커플 데이터 비공개 상태)");
-    };
-
-    window.lockAppNow = function() {
-      stopAllRealtimeListeners();
-      clearInMemorySensitiveDataToBlank();
-      securityState.isUnlocked = false;
-      securityState.isGuestBlankMode = false;
-      updateLockHeaderUI();
-      openPasswordGateModal('unlock');
-      showToast("화면이 잠겼습니다.");
-    };
-
-    window.createNewPrivateCoupleRoom = function() {
-      const randomPart = Math.random().toString(36).substring(2, 8) + Date.now().toString(36).slice(-3);
-      const newRoomCode = 'couple_' + randomPart;
-      coupleRoomId = newRoomCode;
-      try {
-        window.history.replaceState(null, '', '#' + newRoomCode);
-      } catch (e) {
-        window.location.hash = newRoomCode;
-      }
-      updateRoomIndicators();
-      checkRoomSecurityAndGate();
-      showToast("새로운 독립 커플방이 생성되었습니다! 전용 비밀번호를 설정해주세요.");
-    };
-
-    window.handlePasswordChange = async function(e) {
-      e.preventDefault();
-      const pw1 = document.getElementById('change-pw-new').value.trim();
-      const pw2 = document.getElementById('change-pw-confirm').value.trim();
-      if (pw1 !== pw2) {
-        showToast("새 비밀번호가 일치하지 않습니다.");
-        return;
-      }
-      const hashed = await hashPasswordSHA256(pw1);
-      securityState.passwordHash = hashed;
-      if (db && currentUser) {
-        const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
-        await setDoc(secDocRef, { passwordHash: hashed, updatedAt: Date.now() }, { merge: true });
-      }
-      closePasswordGateModal();
-      showToast("새 비밀번호로 변경되었습니다.");
-    };
-
-    // --- Default 70 Wedding Budget Items ---
-    const WEDDING_MAJOR_CATEGORIES = ['양가인사', '본식', '스드메', '예물·예단', '혼주', '신혼여행', '신혼집'];
-
-    const DEFAULT_WEDDING_ITEMS = [
-      { id: 'w_01', major: '양가인사', sub: '양가 인사', name: '첫인사 선물 (신랑)' },
-      { id: 'w_02', major: '양가인사', sub: '양가 인사', name: '첫인사 선물 (신부)' },
-      { id: 'w_03', major: '양가인사', sub: '양가 인사', name: '상견례 식당' },
-      { id: 'w_04', major: '양가인사', sub: '양가 인사', name: '상견례 선물' },
-      { id: 'w_05', major: '양가인사', sub: '기타', name: '기타 비용' },
-      { id: 'w_06', major: '본식', sub: '웨딩홀', name: '대관료' },
-      { id: 'w_07', major: '본식', sub: '웨딩홀', name: '식대' },
-      { id: 'w_08', major: '본식', sub: '웨딩홀', name: '추가금' },
-      { id: 'w_09', major: '본식', sub: '웨딩홀', name: '헬퍼비' },
-      { id: 'w_10', major: '본식', sub: '웨딩홀', name: '부케·부토니에·코사지' },
-      { id: 'w_11', major: '본식', sub: '웨딩홀', name: '포토테이블' },
-      { id: 'w_12', major: '본식', sub: '웨딩홀', name: '플라워샤워' },
-      { id: 'w_13', major: '본식', sub: '웨딩홀', name: '폐백' },
-      { id: 'w_14', major: '본식', sub: '웨딩홀', name: '폐백 헬퍼비' },
-      { id: 'w_15', major: '본식', sub: '웨딩홀', name: '기타 비용' },
-      { id: 'w_16', major: '본식', sub: '촬영', name: '본식 스냅' },
-      { id: 'w_17', major: '본식', sub: '촬영', name: '본식 DVD' },
-      { id: 'w_18', major: '본식', sub: '촬영', name: '아이폰스냅' },
-      { id: 'w_19', major: '본식', sub: '촬영', name: '식전 영상' },
-      { id: 'w_20', major: '본식', sub: '청첩장', name: '종이' },
-      { id: 'w_21', major: '본식', sub: '청첩장', name: '모바일' },
-      { id: 'w_22', major: '본식', sub: '감사비', name: '사회자' },
-      { id: 'w_23', major: '본식', sub: '감사비', name: '축의대' },
-      { id: 'w_24', major: '본식', sub: '감사비', name: '축가' },
-      { id: 'w_25', major: '본식', sub: '감사비', name: '축사' },
-      { id: 'w_26', major: '본식', sub: '감사비', name: '가방순이' },
-      { id: 'w_27', major: '본식', sub: '기타', name: '기타 비용' },
-      { id: 'w_28', major: '예물·예단', sub: '웨딩밴드', name: '웨딩밴드' },
-      { id: 'w_29', major: '예물·예단', sub: '예물', name: '신랑' },
-      { id: 'w_30', major: '예물·예단', sub: '예물', name: '신부' },
-      { id: 'w_31', major: '예물·예단', sub: '예단', name: '신랑' },
-      { id: 'w_32', major: '예물·예단', sub: '예단', name: '신부' },
-      { id: 'w_33', major: '스드메', sub: '스튜디오', name: '스튜디오 촬영' },
-      { id: 'w_34', major: '스드메', sub: '스튜디오', name: '촬영 추가금' },
-      { id: 'w_35', major: '스드메', sub: '스튜디오', name: '헤어 변형' },
-      { id: 'w_36', major: '스드메', sub: '스튜디오', name: '촬영 부케' },
-      { id: 'w_37', major: '스드메', sub: '스튜디오', name: '촬영 소품' },
-      { id: 'w_38', major: '스드메', sub: '스튜디오', name: '헬퍼비' },
-      { id: 'w_39', major: '스드메', sub: '스튜디오', name: '촬영 드레스 대여비' },
-      { id: 'w_40', major: '스드메', sub: '스튜디오', name: '촬영 드레스 추가금' },
-      { id: 'w_41', major: '스드메', sub: '스튜디오', name: '신랑 정장 대여비' },
-      { id: 'w_42', major: '스드메', sub: '스튜디오', name: '기타 비용' },
-      { id: 'w_43', major: '스드메', sub: '드레스', name: '투어 피팅비' },
-      { id: 'w_44', major: '스드메', sub: '드레스', name: '본식드레스 대여비' },
-      { id: 'w_45', major: '스드메', sub: '드레스', name: '본식드레스 추가금' },
-      { id: 'w_46', major: '스드메', sub: '예복', name: '신랑 정장' },
-      { id: 'w_47', major: '스드메', sub: '예복', name: '피로연 의상' },
-      { id: 'w_48', major: '스드메', sub: '헤어 메이크업', name: '신랑' },
-      { id: 'w_49', major: '스드메', sub: '헤어 메이크업', name: '신부' },
-      { id: 'w_50', major: '스드메', sub: '기타', name: '기타 비용 (ex. 간식, 음료)' },
-      { id: 'w_51', major: '혼주', sub: '예복', name: '신랑 아버지 예복' },
-      { id: 'w_52', major: '혼주', sub: '예복', name: '신부 아버지 예복' },
-      { id: 'w_53', major: '혼주', sub: '예복', name: '신랑 어머니 한복' },
-      { id: 'w_54', major: '혼주', sub: '예복', name: '신부 어머니 한복' },
-      { id: 'w_55', major: '혼주', sub: '예복', name: '신랑 형제 꾸밈비' },
-      { id: 'w_56', major: '혼주', sub: '예복', name: '신부 형제 꾸밈비' },
-      { id: 'w_57', major: '혼주', sub: '메이크업', name: '신랑측 혼주' },
-      { id: 'w_58', major: '혼주', sub: '메이크업', name: '신부측 혼주' },
-      { id: 'w_59', major: '혼주', sub: '기타', name: '기타 비용' },
-      { id: 'w_60', major: '신혼여행', sub: '신혼여행', name: '항공권' },
-      { id: 'w_61', major: '신혼여행', sub: '신혼여행', name: '숙박비' },
-      { id: 'w_62', major: '신혼여행', sub: '신혼여행', name: '교통비' },
-      { id: 'w_63', major: '신혼여행', sub: '신혼여행', name: '식비' },
-      { id: 'w_64', major: '신혼여행', sub: '신혼여행', name: '여행자보험' },
-      { id: 'w_65', major: '신혼여행', sub: '신혼여행', name: '선물구입비' },
-      { id: 'w_66', major: '신혼여행', sub: '신혼여행', name: '기타비용' },
-      { id: 'w_67', major: '신혼집', sub: '신혼집', name: '신혼집' },
-      { id: 'w_68', major: '신혼집', sub: '신혼집', name: '부동산비' },
-      { id: 'w_69', major: '신혼집', sub: '신혼집', name: '입주청소' },
-      { id: 'w_70', major: '신혼집', sub: '신혼집', name: '기타비용' }
-    ];
-
-    function buildInitialWeddingItems() {
-      return DEFAULT_WEDDING_ITEMS.map(item => ({
-        ...item,
-        deposit: 0,
-        balance: 0,
-        total: 0,
-        manualTotal: false,
-        vendor: '',
-        contractDate: '',
-        payer: 'joint',
-        method: 'card',
-        note: ''
-      }));
-    }
-
-    function buildDefaultTaxState() {
-      return {
-        salaryMe: 40000000,
-        routineMe: 3000000,
-        salaryGf: 80000000,
-        routineGf: 3000000,
-        manualRateMe: null,
-        manualRateGf: null,
-        items: [
-          { id: 'hall', label: '예식장 / 웨딩홀 대관료·식대', amount: 35000000, eligible: true, note: '현금영수증 의무발행업종' },
-          { id: 'sdm', label: '스드메 (스튜디오·드레스·메이크업)', amount: 4000000, eligible: true, note: '현금영수증 발급 시 30% 공제' },
-          { id: 'jewelry', label: '예물 · 예단 · 웨딩밴드', amount: 3000000, eligible: true, note: '귀금속점 현금영수증 의무발행' },
-          { id: 'appliances', label: '혼수 · 가전 · 가구', amount: 0, eligible: true, note: '국내 구매 카드·현금영수증' },
-          { id: 'honeymoon', label: '신혼여행 (항공·숙박·해외결제)', amount: 7000000, eligible: false, note: '해외결제·면세점은 공제 제외(N)' },
-          { id: 'housing', label: '신혼집 중개수수료 · 이사·청소', amount: 0, eligible: true, note: '부동산 중개보수 현금영수증 가능' },
-          { id: 'etc', label: '기타 결혼 준비 지출 (양가인사·혼주 등)', amount: 0, eligible: true, note: '국내 일반 가맹점 지출분' }
-        ]
-      };
-    }
-
-    // App State
-    const now = new Date();
-    const defaultWedDate = new Date(now.getFullYear(), now.getMonth() + 6, 15).toISOString().split('T')[0];
-
-    let state = {
-      activeMainTab: 'ledger',
-      viewMode: 'monthly',
-      year: now.getFullYear(),
-      month: now.getMonth() + 1,
-      txType: 'expense',
-      formMember: 'me',
-      nicknames: {
-        me: '나',
-        gf: '여자친구',
-        joint: '공동'
-      },
-      transactions: [],
-      pendingDeleteId: null,
-      wedding: {
-        weddingDate: defaultWedDate,
-        targetBudget: 50000000,
-        filterMajor: '전체',
-        items: buildInitialWeddingItems()
-      },
-      tax: buildDefaultTaxState()
-    };
-
-    let categoryChartInstance = null;
-    let annualChartInstance = null;
-
-    // --- 2. Initialize Firebase & Real-Time Auth ---
-    async function checkRoomSecurityAndGate() {
-      stopAllRealtimeListeners();
-      clearInMemorySensitiveDataToBlank();
-      securityState.isUnlocked = false;
-      securityState.isGuestBlankMode = false;
-      securityState.passwordHash = null;
-
-      const localHash = localStorage.getItem(getLocalSecurityKey());
-
-      if (!db || !currentUser || firestorePermissionDenied) {
-        if (localHash) {
-          securityState.passwordHash = localHash;
-          updateLockHeaderUI();
-          openPasswordGateModal('unlock');
-        } else {
-          updateLockHeaderUI();
-          openPasswordGateModal('setup');
-        }
-        return;
-      }
-
-      try {
-        const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-        const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
-        const snap = await getDoc(secDocRef);
-
-        if (snap.exists() && snap.data().passwordHash) {
-          securityState.passwordHash = snap.data().passwordHash;
-          localStorage.setItem(getLocalSecurityKey(), securityState.passwordHash);
-          updateLockHeaderUI();
-          openPasswordGateModal('unlock');
-        } else if (localHash) {
-          securityState.passwordHash = localHash;
-          updateLockHeaderUI();
-          openPasswordGateModal('unlock');
-        } else {
-          updateLockHeaderUI();
-          openPasswordGateModal('setup');
-        }
-      } catch (err) {
-        console.error("Security check error:", err);
-        handleFirestoreFallbackNotice(err);
-        if (localHash) {
-          securityState.passwordHash = localHash;
-          updateLockHeaderUI();
-          openPasswordGateModal('unlock');
-        } else {
-          updateLockHeaderUI();
-          openPasswordGateModal('setup');
+        if (securityState.isUnlocked) {
+          showToast("Firestore 권한이 없어 로컬 저장 모드로 동작합니다. Firebase 콘솔의 규칙/인증 설정을 확인해주세요.");
         }
       }
     }
 
-    function subscribeToCoupleRoom() {
-      if (!db || !currentUser) return;
-      if (!securityState.isUnlocked) return;
-      stopAllRealtimeListeners();
-
-      const badgeEl = document.getElementById('connection-badge');
-      if (badgeEl) {
-        badgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200";
-        badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>실시간 동기화 중`;
-      }
-
-      updateRoomIndicators();
-      const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-
-      const metaDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'settings');
-      unsubscribeMetaSnapshot = onSnapshot(
-        metaDocRef,
-        (docSnap) => {
-          if (docSnap.exists() && docSnap.data().nicknames) {
-            state.nicknames = { ...state.nicknames, ...docSnap.data().nicknames };
-          }
-          applyNicknameLabels();
-          renderAll();
-          renderWeddingBudget();
-          renderTaxCalculatorUI();
-        },
-        (error) => console.error("Meta snapshot error:", error)
-      );
-
-      const txColRef = collection(db, 'artifacts', appId, 'public', 'data', `couple_tx_${safeRoom}`);
-      unsubscribeTxSnapshot = onSnapshot(
-        txColRef,
-        (snapshot) => {
-          const items = [];
-          snapshot.forEach((docSnap) => {
-            items.push({ id: docSnap.id, ...docSnap.data() });
-          });
-          items.sort((a, b) => b.date.localeCompare(a.date) || (b.createdAt || 0) - (a.createdAt || 0));
-          state.transactions = items;
-          renderAll();
-        },
-        (error) => {
-          console.error("Transactions snapshot error:", error);
-          showToast("데이터를 불러오는 중 오류가 발생했습니다.");
-        }
-      );
-
-      const wedDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'wedding_budget');
-      unsubscribeWeddingSnapshot = onSnapshot(
-        wedDocRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            if (data.weddingDate) state.wedding.weddingDate = data.weddingDate;
-            if (typeof data.targetBudget === 'number') state.wedding.targetBudget = data.targetBudget;
-            if (data.itemsJson) {
-              try {
-                const parsed = JSON.parse(data.itemsJson);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                  state.wedding.items = parsed;
-                }
-              } catch (e) {
-                console.error("Wedding items parse error:", e);
-              }
-            }
-          }
-          renderWeddingBudget();
-        },
-        (error) => console.error("Wedding snapshot error:", error)
-      );
-
-      const taxDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'tax_calculator');
-      unsubscribeTaxSnapshot = onSnapshot(
-        taxDocRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            if (typeof data.salaryMe === 'number') state.tax.salaryMe = data.salaryMe;
-            if (typeof data.routineMe === 'number') state.tax.routineMe = data.routineMe;
-            if (typeof data.salaryGf === 'number') state.tax.salaryGf = data.salaryGf;
-            if (typeof data.routineGf === 'number') state.tax.routineGf = data.routineGf;
-            state.tax.manualRateMe = typeof data.manualRateMe === 'number' ? data.manualRateMe : null;
-            state.tax.manualRateGf = typeof data.manualRateGf === 'number' ? data.manualRateGf : null;
-            if (data.itemsJson) {
-              try {
-                const parsed = JSON.parse(data.itemsJson);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                  state.tax.items = parsed;
-                }
-              } catch (e) {
-                console.error("Tax items parse error:", e);
-              }
-            }
-          }
-          renderTaxCalculatorUI();
-        },
-        (error) => console.error("Tax snapshot error:", error)
-      );
-    }
-      const hashed = await hashPasswordSHA256(pw1);
-      securityState.passwordHash = hashed;
-      securityState.isUnlocked = true;
-      securityState.isGuestBlankMode = false;
-      localStorage.setItem(getLocalSecurityKey(), hashed);
-
-      if (db && currentUser && !firestorePermissionDenied) {
-        try {
-          const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-          const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
-          await setDoc(secDocRef, { passwordHash: hashed, updatedAt: Date.now() }, { merge: true });
-        } catch (err) {
-          console.error("Password setup sync error:", err);
-          handleFirestoreFallbackNotice(err);
-        }
-      }
-
-      closePasswordGateModal();
-      updateLockHeaderUI();
-      subscribeToCoupleRoom();
-      showToast("커플 비밀번호가 설정되었습니다! 이제 두 분만 데이터를 볼 수 있습니다.");
-    };
-      const hashed = await hashPasswordSHA256(pw1);
-      securityState.passwordHash = hashed;
-      localStorage.setItem(getLocalSecurityKey(), hashed);
-      if (db && currentUser && !firestorePermissionDenied) {
-        try {
-          const safeRoom = coupleRoomId.replace(/[^a-zA-Z0-9_-]/g, '_');
-          const secDocRef = doc(db, 'artifacts', appId, 'public', 'data', `couple_meta_${safeRoom}`, 'security');
-          await setDoc(secDocRef, { passwordHash: hashed, updatedAt: Date.now() }, { merge: true });
-        } catch (err) {
-          console.error("Password change sync error:", err);
-          handleFirestoreFallbackNotice(err);
-        }
-      }
-      closePasswordGateModal();
-      showToast("새 비밀번호로 변경되었습니다.");
-    };
-    // --- 2. Initialize Firebase & Real-Time Auth ---
     async function initFirebase() {
       updateRoomIndicators();
       const badgeEl = document.getElementById('connection-badge');
@@ -2071,15 +2372,17 @@
           onAuthStateChanged(auth, (user) => {
             if (user) {
               currentUser = user;
-              document.getElementById('display-user-id').textContent = user.uid;
+              const uidEl = document.getElementById('display-user-id');
+              if (uidEl) uidEl.textContent = user.uid;
               checkRoomSecurityAndGate();
             }
           });
         } else {
-          badgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200";
-          badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span>로컬 체험 모드 (Firebase 설정 필요)`;
-          applyNicknameLabels();
-          renderAll();
+          if (badgeEl) {
+            badgeEl.className = "inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200";
+            badgeEl.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span>로컬 체험 모드 (Firebase 설정 필요)`;
+          }
+          checkRoomSecurityAndGate();
         }
       } catch (error) {
         console.error("Firebase init error:", error);
@@ -2450,7 +2753,7 @@
       return Number(num || 0).toLocaleString('ko-KR') + '원';
     }
 
-    // --- 4. CRUD Operations ---
+    // --- CRUD Operations ---
     window.handleFormSubmit = async function(e) {
       e.preventDefault();
       const editId = document.getElementById('edit-id').value;
@@ -2630,412 +2933,15 @@
         }
         showToast("예비부부 샘플 가계부 데이터가 채워졌습니다!");
       } catch (err) {
-        console.error("Seed error:", err);
+        console.error("Seed demo data error:", err);
         handleFirestoreFallbackNotice(err);
         samples.forEach((s, idx) => {
           state.transactions.push({ id: 'demo_' + Date.now() + '_' + idx, ...s });
         });
         renderAll();
-        showToast("로컬 화면에 샘플 데이터가 채워졌습니다.");
+        showToast("로컬 화면에 예비부부 샘플 데이터가 채워졌습니다.");
       }
     };
-
-    // --- 5. Filtering & Rendering ---
-    function getFilteredMonthlyTransactions() {
-      const targetPrefix = `${state.year}-${String(state.month).padStart(2, '0')}`;
-      return state.transactions.filter(t => t.date && t.date.startsWith(targetPrefix));
-    }
-
-    function getFilteredAnnualTransactions() {
-      const targetPrefix = `${state.year}-`;
-      return state.transactions.filter(t => t.date && t.date.startsWith(targetPrefix));
-    }
-
-    function populateCategoryFilter() {
-      const catSelect = document.getElementById('filter-category');
-      catSelect.innerHTML = `<option value="all">전체 카테고리</option>`;
-      [...CATEGORIES.expense, ...CATEGORIES.income].forEach(c => {
-        const opt = document.createElement('option');
-        opt.value = c.name;
-        opt.textContent = c.name;
-        catSelect.appendChild(opt);
-      });
-    }
-
-    window.renderAll = function() {
-      if (state.viewMode === 'monthly') {
-        renderMonthlyView();
-      } else {
-        renderAnnualView();
-      }
-      lucide.createIcons();
-    };
-
-    window.renderMonthlyView = function() {
-      const monthTxs = getFilteredMonthlyTransactions();
-
-      let totalIncome = 0, incomeCount = 0;
-      let totalExpense = 0, expenseCount = 0;
-
-      const memberStats = {
-        me: { income: 0, expense: 0 },
-        gf: { income: 0, expense: 0 },
-        joint: { income: 0, expense: 0 }
-      };
-
-      monthTxs.forEach(t => {
-        const mKey = normalizeMemberKey(t.member);
-        const amt = Number(t.amount) || 0;
-        if (t.type === 'income') {
-          totalIncome += amt;
-          incomeCount++;
-          memberStats[mKey].income += amt;
-        } else {
-          totalExpense += amt;
-          expenseCount++;
-          memberStats[mKey].expense += amt;
-        }
-      });
-
-      const netBalance = totalIncome - totalExpense;
-      const expenseRatio = totalIncome > 0 ? Math.round((totalExpense / totalIncome) * 100) : 0;
-
-      document.getElementById('label-income').textContent = `${state.month}월 둘 합산 수입`;
-      document.getElementById('kpi-income').textContent = formatKRW(totalIncome);
-      document.getElementById('sub-income').textContent = `등록된 수입 ${incomeCount}건`;
-
-      document.getElementById('label-expense').textContent = `${state.month}월 총 생활비·지출`;
-      document.getElementById('kpi-expense').textContent = formatKRW(totalExpense);
-      document.getElementById('sub-expense').textContent = `등록된 지출 ${expenseCount}건`;
-
-      document.getElementById('label-balance').textContent = `${state.month}월 순수익 / 저축 여력`;
-      const balEl = document.getElementById('kpi-balance');
-      balEl.textContent = (netBalance >= 0 ? '+' : '') + formatKRW(netBalance);
-      balEl.className = `text-2xl sm:text-3xl font-extrabold mt-1.5 tracking-tight ${netBalance >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
-      document.getElementById('sub-balance').textContent = totalIncome > 0 ? `수입 대비 지출률 ${expenseRatio}%` : '수입 내역을 등록해주세요';
-
-      ['me', 'gf', 'joint'].forEach(k => {
-        const inc = memberStats[k].income;
-        const exp = memberStats[k].expense;
-        const net = inc - exp;
-        document.getElementById(`stat-inc-${k}`).textContent = formatKRW(inc);
-        document.getElementById(`stat-exp-${k}`).textContent = formatKRW(exp);
-        document.getElementById(`stat-net-${k}`).textContent = `순잔액 ${net >= 0 ? '+' : ''}${formatKRW(net)}`;
-      });
-
-      renderCategoryChart(monthTxs, totalExpense);
-
-      const typeFilter = document.getElementById('filter-type').value;
-      const memberFilter = document.getElementById('filter-member').value;
-      const catFilter = document.getElementById('filter-category').value;
-
-      const displayTxs = monthTxs.filter(t => {
-        if (typeFilter !== 'all' && t.type !== typeFilter) return false;
-        if (memberFilter !== 'all' && normalizeMemberKey(t.member) !== memberFilter) return false;
-        if (catFilter !== 'all' && t.category !== catFilter) return false;
-        return true;
-      });
-
-      const emptyBox = document.getElementById('empty-state-box');
-      const tableWrapper = document.getElementById('tx-table-wrapper');
-      const tbody = document.getElementById('tx-list-body');
-
-      if (monthTxs.length === 0) {
-        emptyBox.classList.remove('hidden');
-        tableWrapper.classList.add('hidden');
-        return;
-      } else {
-        emptyBox.classList.add('hidden');
-        tableWrapper.classList.remove('hidden');
-      }
-
-      if (displayTxs.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="py-8 text-center text-xs text-slate-400">선택한 필터 조건에 일치하는 내역이 없습니다.</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = displayTxs.map(t => {
-        const isIncome = t.type === 'income';
-        const mKey = normalizeMemberKey(t.member);
-        const mLabel = getMemberDisplayName(mKey);
-
-        const memberBadgeClass = mKey === 'me'
-          ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-          : mKey === 'gf'
-          ? 'bg-rose-50 text-rose-700 border-rose-200'
-          : 'bg-emerald-50 text-emerald-700 border-emerald-200';
-
-        return `
-          <tr class="hover:bg-stone-50/90 transition group">
-            <td class="py-3.5 px-4 text-xs font-medium text-slate-500 whitespace-nowrap">${t.date}</td>
-            <td class="py-3.5 px-4 whitespace-nowrap">
-              <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${memberBadgeClass}">
-                ${escapeHTML(mLabel)}
-              </span>
-            </td>
-            <td class="py-3.5 px-4 whitespace-nowrap">
-              <span class="text-xs font-semibold text-slate-700 bg-stone-100 px-2.5 py-1 rounded-lg">
-                ${escapeHTML(t.category)}
-              </span>
-            </td>
-            <td class="py-3.5 px-4 font-medium text-slate-800">${escapeHTML(t.description)}</td>
-            <td class="py-3.5 px-4 text-right font-bold whitespace-nowrap ${isIncome ? 'text-indigo-600' : 'text-rose-600'}">
-              ${isIncome ? '+' : '-'}${formatKRW(t.amount)}
-            </td>
-            <td class="py-3.5 px-4 text-center whitespace-nowrap">
-              <div class="inline-flex items-center gap-1">
-                <button onclick="editTransaction('${t.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 transition" title="수정">
-                  <i data-lucide="pencil" class="w-4 h-4"></i>
-                </button>
-                <button onclick="promptDeleteTransaction('${t.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition" title="삭제">
-                  <i data-lucide="trash-2" class="w-4 h-4"></i>
-                </button>
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join('');
-    };
-
-    function renderCategoryChart(monthTxs, totalExpense) {
-      document.getElementById('chart-total-badge').textContent = `총 ${formatKRW(totalExpense)}`;
-
-      const map = {};
-      CATEGORIES.expense.forEach(c => { map[c.name] = { amount: 0, color: c.color }; });
-
-      monthTxs.filter(t => t.type === 'expense').forEach(t => {
-        if (!map[t.category]) {
-          map[t.category] = { amount: 0, color: '#94a3b8' };
-        }
-        map[t.category].amount += Number(t.amount);
-      });
-
-      const sorted = Object.entries(map)
-        .map(([name, val]) => ({ name, ...val }))
-        .filter(item => item.amount > 0)
-        .sort((a, b) => b.amount - a.amount);
-
-      const canvas = document.getElementById('categoryChart');
-      const emptyMsg = document.getElementById('empty-chart-msg');
-      const legendList = document.getElementById('category-legend-list');
-
-      if (sorted.length === 0) {
-        canvas.classList.add('hidden');
-        emptyMsg.classList.remove('hidden');
-        legendList.innerHTML = `<p class="text-xs text-slate-400 text-center py-6">지출 내역이 등록되면 카테고리별 분석이 표시됩니다.</p>`;
-        if (categoryChartInstance) {
-          categoryChartInstance.destroy();
-          categoryChartInstance = null;
-        }
-        return;
-      }
-
-      canvas.classList.remove('hidden');
-      emptyMsg.classList.add('hidden');
-
-      legendList.innerHTML = sorted.map(item => {
-        const pct = totalExpense > 0 ? Math.round((item.amount / totalExpense) * 100) : 0;
-        return `
-          <div class="space-y-1">
-            <div class="flex items-center justify-between text-xs">
-              <span class="font-semibold text-slate-700 flex items-center gap-1.5">
-                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background-color: ${item.color}"></span>
-                ${item.name}
-              </span>
-              <span class="font-bold text-slate-900">${formatKRW(item.amount)} <span class="text-slate-400 font-normal">(${pct}%)</span></span>
-            </div>
-            <div class="w-full h-1.5 bg-stone-100 rounded-full overflow-hidden">
-              <div class="h-full rounded-full" style="width: ${pct}%; background-color: ${item.color}"></div>
-            </div>
-          </div>
-        `;
-      }).join('');
-
-      const ctx = canvas.getContext('2d');
-      if (categoryChartInstance) categoryChartInstance.destroy();
-
-      categoryChartInstance = new Chart(ctx, {
-        type: 'doughnut',
-        data: {
-          labels: sorted.map(s => s.name),
-          datasets: [{
-            data: sorted.map(s => s.amount),
-            backgroundColor: sorted.map(s => s.color),
-            borderWidth: 2,
-            borderColor: '#ffffff',
-            hoverOffset: 4
-          }]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          cutout: '66%',
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              callbacks: {
-                label: (ctx) => ` ${ctx.label}: ${Number(ctx.raw).toLocaleString('ko-KR')}원`
-              }
-            }
-          }
-        }
-      });
-    }
-
-    // --- 6. Annual View Rendering ---
-    function renderAnnualView() {
-      const yearTxs = getFilteredAnnualTransactions();
-      document.getElementById('annual-chart-title').textContent = `${state.year}년 월별 커플 수입 vs 지출 추이`;
-
-      const monthlyStats = Array.from({ length: 12 }, (_, idx) => ({
-        month: idx + 1,
-        income: 0,
-        expense: 0
-      }));
-
-      let totalYearIncome = 0, yearIncCount = 0;
-      let totalYearExpense = 0, yearExpCount = 0;
-
-      yearTxs.forEach(t => {
-        const m = parseInt(t.date.split('-')[1], 10);
-        if (m >= 1 && m <= 12) {
-          if (t.type === 'income') {
-            monthlyStats[m - 1].income += Number(t.amount);
-            totalYearIncome += Number(t.amount);
-            yearIncCount++;
-          } else {
-            monthlyStats[m - 1].expense += Number(t.amount);
-            totalYearExpense += Number(t.amount);
-            yearExpCount++;
-          }
-        }
-      });
-
-      const netYearBalance = totalYearIncome - totalYearExpense;
-      const yearRatio = totalYearIncome > 0 ? Math.round((totalYearExpense / totalYearIncome) * 100) : 0;
-
-      document.getElementById('label-income').textContent = `${state.year}년 연간 둘 합산 수입`;
-      document.getElementById('kpi-income').textContent = formatKRW(totalYearIncome);
-      document.getElementById('sub-income').textContent = `연간 수입 ${yearIncCount}건`;
-
-      document.getElementById('label-expense').textContent = `${state.year}년 연간 총 생활비·지출`;
-      document.getElementById('kpi-expense').textContent = formatKRW(totalYearExpense);
-      document.getElementById('sub-expense').textContent = `연간 지출 ${yearExpCount}건`;
-
-      document.getElementById('label-balance').textContent = `${state.year}년 연간 누적 순수익`;
-      const balEl = document.getElementById('kpi-balance');
-      balEl.textContent = (netYearBalance >= 0 ? '+' : '') + formatKRW(netYearBalance);
-      balEl.className = `text-2xl sm:text-3xl font-extrabold mt-1.5 tracking-tight ${netYearBalance >= 0 ? 'text-emerald-600' : 'text-rose-600'}`;
-      document.getElementById('sub-balance').textContent = totalYearIncome > 0 ? `연간 수입 대비 지출률 ${yearRatio}%` : '연간 내역을 등록해주세요';
-
-      const ctx = document.getElementById('annualChart').getContext('2d');
-      if (annualChartInstance) annualChartInstance.destroy();
-
-      annualChartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-          labels: monthlyStats.map(s => `${s.month}월`),
-          datasets: [
-            {
-              label: '월간 수입',
-              data: monthlyStats.map(s => s.income),
-              backgroundColor: '#6366f1',
-              borderRadius: 6,
-              barPercentage: 0.65
-            },
-            {
-              label: '월간 지출',
-              data: monthlyStats.map(s => s.expense),
-              backgroundColor: '#f43f5e',
-              borderRadius: 6,
-              barPercentage: 0.65
-            }
-          ]
-        },
-        options: {
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: { mode: 'index', intersect: false },
-          scales: {
-            y: {
-              beginAtZero: true,
-              grid: { color: '#f5f5f4' },
-              ticks: {
-                callback: (val) => (val >= 10000 ? `${(val / 10000).toLocaleString()}만` : val)
-              }
-            },
-            x: {
-              grid: { display: false }
-            }
-          },
-          plugins: {
-            legend: { display: false },
-            tooltip: {
-              callbacks: {
-                label: (ctx) => ` ${ctx.dataset.label}: ${Number(ctx.raw).toLocaleString('ko-KR')}원`
-              }
-            }
-          }
-        }
-      });
-
-      const tbody = document.getElementById('annual-table-body');
-      tbody.innerHTML = monthlyStats.map(s => {
-        const net = s.income - s.expense;
-        const ratio = s.income > 0 ? Math.round((s.expense / s.income) * 100) + '%' : '-';
-        return `
-          <tr onclick="jumpToMonth(${s.month})" class="hover:bg-rose-50/50 cursor-pointer transition">
-            <td class="py-3.5 px-4 font-bold text-slate-800 flex items-center gap-1.5">
-              <span>${s.month}월</span>
-              <i data-lucide="arrow-up-right" class="w-3.5 h-3.5 text-slate-400"></i>
-            </td>
-            <td class="py-3.5 px-4 text-right font-semibold text-indigo-600">${formatKRW(s.income)}</td>
-            <td class="py-3.5 px-4 text-right font-semibold text-rose-600">${formatKRW(s.expense)}</td>
-            <td class="py-3.5 px-4 text-right font-bold ${net >= 0 ? 'text-emerald-600' : 'text-rose-600'}">
-              ${net >= 0 ? '+' : ''}${formatKRW(net)}
-            </td>
-            <td class="py-3.5 px-4 text-right text-xs font-medium text-slate-500">${ratio}</td>
-          </tr>
-        `;
-      }).join('');
-
-      document.getElementById('annual-table-foot').innerHTML = `
-        <tr>
-          <td class="py-3.5 px-4">${state.year}년 합계</td>
-          <td class="py-3.5 px-4 text-right text-indigo-700">${formatKRW(totalYearIncome)}</td>
-          <td class="py-3.5 px-4 text-right text-rose-700">${formatKRW(totalYearExpense)}</td>
-          <td class="py-3.5 px-4 text-right ${netYearBalance >= 0 ? 'text-emerald-700' : 'text-rose-700'}">
-            ${netYearBalance >= 0 ? '+' : ''}${formatKRW(netYearBalance)}
-          </td>
-          <td class="py-3.5 px-4 text-right text-xs">${totalYearIncome > 0 ? yearRatio + '%' : '-'}</td>
-        </tr>
-      `;
-    }
-
-    window.jumpToMonth = function(m) {
-      state.month = m;
-      document.getElementById('select-month').value = m;
-      switchView('monthly');
-    };
-
-    // --- 7. Invite Link Copy, Couple Room Sharing & CSV Export ---
-    function copyTextSafely(text) {
-      try {
-        const tempInput = document.createElement('textarea');
-        tempInput.value = text;
-        tempInput.setAttribute('readonly', '');
-        tempInput.style.position = 'fixed';
-        tempInput.style.left = '-9999px';
-        document.body.appendChild(tempInput);
-        tempInput.select();
-        tempInput.setSelectionRange(0, 99999);
-        const ok = document.execCommand('copy');
-        document.body.removeChild(tempInput);
-        return ok;
-      } catch (e) {
-        return false;
-      }
-    }
 
     window.copyInviteLink = function() {
       const inviteUrl = getShareableInviteUrl();
@@ -3143,7 +3049,7 @@
       showToast(`${fileName} 파일이 다운로드되었습니다.`);
     };
 
-    // --- 8. Utilities ---
+    // --- Utilities ---
     function showToast(msg) {
       const toast = document.getElementById('toast');
       document.getElementById('toast-message').textContent = msg;
